@@ -60,4 +60,17 @@ CREATE TABLE IF NOT EXISTS withdrawals (
 );
 `);
 
+// Add columns to databases created by an older version (safe to run every start).
+const addColumn = (table, col, def) => {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  }
+};
+addColumn('users', 'business_name', "TEXT NOT NULL DEFAULT ''");
+addColumn('users', 'contact_name', "TEXT NOT NULL DEFAULT ''");
+addColumn('users', 'phone', "TEXT NOT NULL DEFAULT ''");
+addColumn('users', 'email', "TEXT NOT NULL DEFAULT ''");
+// What the shop wants to spend. Price per completion is set by the admin on approval.
+addColumn('campaigns', 'budget_paise', 'INTEGER NOT NULL DEFAULT 0');
+
 export default db;

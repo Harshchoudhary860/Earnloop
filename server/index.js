@@ -27,7 +27,7 @@ const auth = (roles) => (req, res, next) => {
   try {
     const token = (req.headers.authorization || '').replace('Bearer ', '');
     const { id } = jwt.verify(token, SECRET);
-    const u = db.prepare('SELECT id, username, role, balance_paise FROM users WHERE id = ?').get(id);
+    const u = db.prepare('SELECT id, username, role, balance_paise, business_name FROM users WHERE id = ?').get(id);
     if (!u) throw new Error('no user');
     if (roles && !roles.includes(u.role)) return res.status(403).json({ error: 'Not allowed.' });
     req.user = u; next();
@@ -49,8 +49,22 @@ app.post('/api/auth/register', wrap((req, res) => {
   if ((password || '').length < 6) fail(400, 'Password needs at least 6 characters.');
   if (!['user', 'advertiser'].includes(role)) fail(400, 'Choose whether you earn or run a shop.');
   if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) fail(409, 'That username is taken.');
-  const id = db.prepare('INSERT INTO users (username, pass_hash, role) VALUES (?, ?, ?)')
-    .run(username, bcrypt.hashSync(password, 10), role).lastInsertRowid;
+
+  // Shops must leave contact details so the owner can reach them.
+  let biz = '', contact = '', phone = '', email = '';
+  if (role === 'advertiser') {
+    const b = req.body;
+    biz = String(b.business_name || '').trim();
+    contact = String(b.contact_name || '').trim();
+    phone = String(b.phone || '').replace(/[\s-]/g, '');
+    email = String(b.email || '').trim();
+    if (biz.length < 2 || biz.length > 60) fail(400, 'Enter your business name (2-60 characters).');
+    if (contact.length < 2 || contact.length > 60) fail(400, 'Enter the contact person\'s name.');
+    if (!/^(\+91)?[6-9]\d{9}$/.test(phone)) fail(400, 'Enter a valid 10-digit Indian mobile number.');
+    if (!/^\S+@\S+\.\S+$/.test(email)) fail(400, 'Enter a valid email address.');
+  }
+  const id = db.prepare('INSERT INTO users (username, pass_hash, role, business_name, contact_name, phone, email) VALUES (?,?,?,?,?,?,?)')
+    .run(username, bcrypt.hashSync(password, 10), role, biz, contact, phone, email).lastInsertRowid;
   res.json({ token: sign(Number(id)) });
 }));
 
@@ -150,28 +164,39 @@ app.post('/api/shop/campaigns', auth(['advertiser']), wrap((req, res) => {
   if (title.length < 3 || title.length > 80) fail(400, 'Title needs 3-80 characters.');
   const description = String(b.description || '').slice(0, 300);
   const link = String(b.link || '').trim();
-  if ((type === 'offer' || link) && !/^https?:\/\/\S+$/i.test(link)) fail(400, 'Enter a link starting with http:// or https://.');
+  if ((type === 'offer' || type === 'ad' || link) && !/^https?:\/\/\S+$/i.test(link)) fail(400, 'Enter a link starting with http:// or https://.');
   const questions = type === 'survey' ? (b.questions || []).map((q) => String(q).trim()).filter(Boolean).slice(0, 8) : [];
   if (type === 'survey' && !questions.length) fail(400, 'Add at least one survey question.');
-  const payout = rupeesToPaise(b.payout);
-  if (!(payout >= 100 && payout <= 50000)) fail(400, 'Payout per completion must be between ₹1 and ₹500.');
-  const share = Number(b.share_pct);
-  if (!(share >= 30 && share <= 80)) fail(400, 'User share must be between 30% and 80%.');
-  const max = Math.floor(Number(b.max_completions));
-  if (!(max >= 1 && max <= 100000)) fail(400, 'Max completions must be between 1 and 100000.');
-  const minSec = Math.min(300, Math.max(5, Math.floor(Number(b.min_seconds) || 10)));
+  const budget = rupeesToPaise(b.budget);
+  if (!(budget >= 10000 && budget <= 10000000)) fail(400, 'Budget must be between ₹100 and ₹1,00,000.');
+  // The shop only says what it wants to spend. The owner sets the price per completion,
+  // the user's share and the limits when approving (see /api/admin/campaigns/:id/approve).
   const id = db.prepare(`INSERT INTO campaigns (advertiser_id, type, title, description, link, questions,
-    payout_paise, share_pct, max_completions, min_seconds, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(req.user.id, type, title, description, link, JSON.stringify(questions), payout, share, max, minSec, Date.now()).lastInsertRowid;
+    payout_paise, share_pct, max_completions, min_seconds, budget_paise, created_at) VALUES (?,?,?,?,?,?,0,0,0,15,?,?)`)
+    .run(req.user.id, type, title, description, link, JSON.stringify(questions), budget, Date.now()).lastInsertRowid;
   res.json({ id: Number(id), status: 'pending' });
 }));
 
 app.get('/api/shop/campaigns', auth(['advertiser']), wrap((req, res) => {
   res.json(db.prepare(`SELECT c.*,
+      (SELECT COUNT(*) FROM starts s WHERE s.campaign_id = c.id) AS starts,
       (SELECT COUNT(*) FROM completions x WHERE x.campaign_id = c.id) AS completions,
       (SELECT COALESCE(SUM(adv_paise),0) FROM completions x WHERE x.campaign_id = c.id) AS spent_paise
     FROM campaigns c WHERE advertiser_id = ? ORDER BY c.id DESC`).all(req.user.id)
     .map((c) => ({ ...c, questions: JSON.parse(c.questions) })));
+}));
+
+// Survey answers for one of the shop's own campaigns. Anonymous: no usernames or ids of the people who answered.
+app.get('/api/shop/campaigns/:id/results', auth(['advertiser']), wrap((req, res) => {
+  const c = db.prepare('SELECT id, title, type, questions FROM campaigns WHERE id = ? AND advertiser_id = ?').get(req.params.id, req.user.id);
+  if (!c) fail(404, 'Campaign not found.');
+  const rows = db.prepare('SELECT answers, created_at FROM completions WHERE campaign_id = ? ORDER BY id DESC LIMIT 1000').all(c.id);
+  res.json({
+    title: c.title,
+    type: c.type,
+    questions: JSON.parse(c.questions),
+    responses: rows.map((r) => ({ answers: JSON.parse(r.answers), created_at: r.created_at })),
+  });
 }));
 
 app.post('/api/shop/campaigns/:id/toggle', auth(['advertiser']), wrap((req, res) => {
@@ -200,7 +225,9 @@ app.get('/api/admin/overview', auth(['admin']), wrap((req, res) => {
   const t = db.prepare('SELECT COALESCE(SUM(adv_paise),0) adv, COALESCE(SUM(user_paise),0) usr, COUNT(*) n FROM completions').get();
   res.json({
     totals: { adv_paise: t.adv, user_paise: t.usr, margin_paise: t.adv - t.usr, completions: t.n },
-    campaigns: db.prepare(`SELECT c.*, a.username shop FROM campaigns c JOIN users a ON a.id = c.advertiser_id
+    campaigns: db.prepare(`SELECT c.*, a.username shop, a.business_name, a.contact_name, a.phone, a.email,
+        a.balance_paise AS shop_balance_paise
+      FROM campaigns c JOIN users a ON a.id = c.advertiser_id
       WHERE c.status = 'pending' ORDER BY c.id`).all().map((c) => ({ ...c, questions: JSON.parse(c.questions) })),
     topups: db.prepare(`SELECT t.*, a.username shop FROM topups t JOIN users a ON a.id = t.advertiser_id
       WHERE t.status = 'pending' ORDER BY t.id`).all(),
@@ -210,10 +237,31 @@ app.get('/api/admin/overview', auth(['admin']), wrap((req, res) => {
 }));
 
 app.post('/api/admin/campaigns/:id/:action', auth(['admin']), wrap((req, res) => {
-  const status = { approve: 'active', reject: 'rejected' }[req.params.action];
-  if (!status) fail(400, 'Unknown action.');
-  const r = db.prepare("UPDATE campaigns SET status = ? WHERE id = ? AND status = 'pending'").run(status, req.params.id);
-  if (!r.changes) fail(404, 'No pending campaign with that id.');
+  const c = db.prepare("SELECT * FROM campaigns WHERE id = ? AND status = 'pending'").get(req.params.id);
+  if (!c) fail(404, 'No pending campaign with that id.');
+  if (req.params.action === 'reject') {
+    db.prepare("UPDATE campaigns SET status = 'rejected' WHERE id = ?").run(c.id);
+    return res.json({ ok: true });
+  }
+  if (req.params.action !== 'approve') fail(400, 'Unknown action.');
+
+  // The owner decides the pricing: what the shop pays, the user's share, and the limits.
+  const b = req.body || {};
+  const payout = rupeesToPaise(b.payout);
+  if (!(payout >= 100 && payout <= 50000)) fail(400, 'Price per completion must be between ₹1 and ₹500.');
+  const share = Number(b.share_pct);
+  if (!(share >= 10 && share <= 90)) fail(400, 'User share must be between 10% and 90%.');
+  const max = b.max_completions ? Math.floor(Number(b.max_completions)) : Math.floor(c.budget_paise / payout);
+  if (!(max >= 1 && max <= 100000)) fail(400, 'Max completions must be between 1 and 100000.');
+  const minSec = Math.min(300, Math.max(5, Math.floor(Number(b.min_seconds) || 15)));
+
+  // Get paid first: the shop must already have the funds in their balance.
+  const shop = db.prepare('SELECT username, balance_paise FROM users WHERE id = ?').get(c.advertiser_id);
+  if (shop.balance_paise < payout * max) {
+    fail(400, `${shop.username} has ₹${shop.balance_paise / 100} in funds but this needs ₹${(payout * max) / 100}. Confirm their payment first or lower the completions.`);
+  }
+  db.prepare("UPDATE campaigns SET status = 'active', payout_paise = ?, share_pct = ?, max_completions = ?, min_seconds = ? WHERE id = ?")
+    .run(payout, share, max, minSec, c.id);
   res.json({ ok: true });
 }));
 
@@ -253,6 +301,9 @@ if (fs.existsSync(dist)) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (!process.env.JWT_SECRET || !process.env.ADMIN_PASS) {
+    console.warn('WARNING: JWT_SECRET and/or ADMIN_PASS are not set. Using insecure defaults. Set both before real use.');
+  }
   const port = process.env.PORT || 3000;
   app.listen(port, () => console.log(`EarnLoop API on http://localhost:${port}`));
 }

@@ -33,7 +33,7 @@ export default function App() {
 
 function Auth({ onDone, say }) {
   const [mode, setMode] = useState('login');
-  const [f, setF] = useState({ username: '', password: '', role: 'user' });
+  const [f, setF] = useState({ username: '', password: '', role: 'user', business_name: '', contact_name: '', phone: '', email: '' });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const submit = async (e) => {
     e.preventDefault();
@@ -57,6 +57,15 @@ function Auth({ onDone, say }) {
           <option value="user">Earn money by completing offers</option>
           <option value="advertiser">Advertise my shop</option>
         </select></>)}
+      {mode === 'register' && f.role === 'advertiser' && (<>
+        <label htmlFor="bn">Business name</label>
+        <input id="bn" value={f.business_name} onChange={set('business_name')} required />
+        <label htmlFor="cn">Contact person</label>
+        <input id="cn" value={f.contact_name} onChange={set('contact_name')} autoComplete="name" required />
+        <label htmlFor="ph">Mobile number</label>
+        <input id="ph" type="tel" value={f.phone} onChange={set('phone')} autoComplete="tel" placeholder="10-digit number" required />
+        <label htmlFor="em">Email</label>
+        <input id="em" type="email" value={f.email} onChange={set('email')} autoComplete="email" required /></>)}
       <div className="row" style={{ marginTop: 16 }}>
         <button className="btn" type="submit">{mode === 'login' ? 'Log in' : 'Sign up'}</button>
         <button className="btn ghost" type="button" onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>
@@ -144,13 +153,14 @@ function TaskModal({ c, say, onClose }) {
 }
 
 /* ---------------- shops ---------------- */
-const blank = { type: 'ad', title: '', description: '', link: '', questions: '', payout: '5', share_pct: '60', max_completions: '100', min_seconds: '15' };
+const blank = { type: 'ad', title: '', description: '', link: '', questions: '', budget: '1000' };
 const statusClass = { active: 'ok', pending: '', paused: '', rejected: 'bad', exhausted: 'bad' };
 
 function ShopView({ me, refresh, say }) {
   const [tab, setTab] = useState('campaigns');
   const [camps, setCamps] = useState([]);
   const [topups, setTopups] = useState([]);
+  const [openId, setOpenId] = useState(null);
   const [f, setF] = useState(blank);
   const [t, setT] = useState({ amount: '', ref: '' });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -170,7 +180,6 @@ function ShopView({ me, refresh, say }) {
     catch (err) { say(err.message, true); }
   };
   const toggle = async (id) => { try { await api(`/shop/campaigns/${id}/toggle`, { method: 'POST' }); load(); } catch (err) { say(err.message, true); } };
-  const user = Math.floor((Number(f.payout) * Number(f.share_pct)) / 100 * 100) / 100;
 
   return (<>
     <Hero label="Ad funds" paise={me.balance_paise} hint="Each completion is deducted from this balance" />
@@ -180,9 +189,21 @@ function ShopView({ me, refresh, say }) {
       {camps.map((c) => (<div className="card" key={c.id}><div className="row">
         <div><span className={'pill ' + (statusClass[c.status] || '')}>{c.status}</span> <span className="pill">{c.type}</span>
           <h3 style={{ margin: '6px 0 2px', fontSize: 18 }}>{c.title}</h3>
-          <div className="mute">{c.completions}/{c.max_completions} completed · spent {inr(c.spent_paise)} · {inr(c.payout_paise)} each</div></div>
-        {['active', 'paused'].includes(c.status) && <button className="btn ghost sm" onClick={() => toggle(c.id)}>{c.status === 'active' ? 'Pause' : 'Resume'}</button>}
-      </div></div>))}</>)}
+          <div className="mute">{c.status === 'pending'
+            ? 'Budget ' + inr(c.budget_paise) + ' · waiting for review'
+            : c.status === 'rejected' ? 'Budget ' + inr(c.budget_paise) + ' · not approved'
+            : 'Spent ' + inr(c.spent_paise) + ' of ' + inr(c.budget_paise) + ' budget'}</div>
+          {['active', 'paused', 'exhausted'].includes(c.status) && (
+            <div className="mute" style={{ marginTop: 4 }}>
+              <b>{c.starts}</b> opened · <b>{c.completions}</b> {c.type === 'survey' ? 'answered' : 'finished'}
+              {c.starts > 0 && ' (' + Math.round((c.completions / c.starts) * 100) + '%)'} · limit {c.max_completions}
+            </div>)}</div>
+        <div>
+          {c.type === 'survey' && c.completions > 0 && <button className="btn ghost sm" style={{ marginRight: 8 }} onClick={() => setOpenId(openId === c.id ? null : c.id)}>{openId === c.id ? 'Hide answers' : 'See answers'}</button>}
+          {['active', 'paused'].includes(c.status) && <button className="btn ghost sm" onClick={() => toggle(c.id)}>{c.status === 'active' ? 'Pause' : 'Resume'}</button>}
+        </div>
+      </div>
+      {openId === c.id && <SurveyResults id={c.id} say={say} />}</div>))}</>)}
     {tab === 'new' && (
       <form className="card" onSubmit={create}>
         <h3>New campaign</h3>
@@ -193,16 +214,12 @@ function ShopView({ me, refresh, say }) {
           <option value="offer">Offer (user visits your link or signs up)</option></select>
         <label htmlFor="ti">Title</label><input id="ti" value={f.title} onChange={set('title')} required />
         <label htmlFor="d">Description (what the user sees)</label><textarea id="d" rows="2" value={f.description} onChange={set('description')} />
-        <label htmlFor="l">Link {f.type === 'offer' ? '(required)' : '(optional)'}</label><input id="l" value={f.link} onChange={set('link')} placeholder="https://" />
+        <label htmlFor="l">Ad link {f.type === 'survey' ? '(optional)' : '(required)'}</label><input id="l" value={f.link} onChange={set('link')} placeholder="https://" />
         {f.type === 'survey' && (<><label htmlFor="q">Questions, one per line (max 8)</label>
           <textarea id="q" rows="4" value={f.questions} onChange={set('questions')} /></>)}
-        <div className="two">
-          <div><label htmlFor="pa">You pay per completion (₹)</label><input id="pa" type="number" min="1" max="500" value={f.payout} onChange={set('payout')} /></div>
-          <div><label htmlFor="sh">User share (%)</label><input id="sh" type="number" min="30" max="80" value={f.share_pct} onChange={set('share_pct')} /></div>
-          <div><label htmlFor="mx">Max completions</label><input id="mx" type="number" min="1" value={f.max_completions} onChange={set('max_completions')} /></div>
-          <div><label htmlFor="ms">Minimum seconds on task</label><input id="ms" type="number" min="5" max="300" value={f.min_seconds} onChange={set('min_seconds')} /></div>
-        </div>
-        <p className="mute">Each user earns ₹{user.toFixed(2)}. Maximum spend: ₹{(Number(f.payout) * Number(f.max_completions) || 0).toFixed(2)}.</p>
+        <label htmlFor="bu">Budget (₹)</label>
+        <input id="bu" type="number" min="100" max="100000" value={f.budget} onChange={set('budget')} required />
+        <p className="mute">That is the most you want to spend. We set the price per completion and how many people see it, then review your campaign before it goes live. You need at least this much in ad funds before it starts.</p>
         <button className="btn" type="submit">Submit for review</button>
       </form>)}
     {tab === 'funds' && (<>
@@ -241,14 +258,77 @@ function AdminView({ say }) {
         <span><button className="btn sm" onClick={act(`/admin/topups/${x.id}/approve`)}>Confirm received</button> <button className="btn ghost sm" onClick={act(`/admin/topups/${x.id}/reject`)}>Reject</button></span></div>))}</div>
     <div className="card"><h3 style={{ marginBottom: 8 }}>Campaigns to review</h3>
       {o.campaigns.length === 0 && <p className="mute">None waiting.</p>}
-      {o.campaigns.map((c) => (<div key={c.id} style={{ padding: '8px 0', borderTop: '1px solid var(--line)' }}>
-        <div className="row"><div><span className="pill">{c.type}</span> <b>{c.title}</b> <span className="mute">by {c.shop} · {inr(c.payout_paise)} each, {c.share_pct}% to user</span></div>
-          <span><button className="btn sm" onClick={act(`/admin/campaigns/${c.id}/approve`)}>Approve</button> <button className="btn ghost sm" onClick={act(`/admin/campaigns/${c.id}/reject`)}>Reject</button></span></div>
-        <div className="mute">{c.description} {c.link} {c.questions.length ? 'Questions: ' + c.questions.join(' | ') : ''}</div></div>))}</div>
+      {o.campaigns.map((c) => <PendingCampaign key={c.id} c={c} say={say} reload={load} />)}</div>
     <div className="card"><h3 style={{ marginBottom: 8 }}>Withdrawals to pay</h3>
       {o.withdrawals.length === 0 && <p className="mute">None waiting.</p>}
       {o.withdrawals.map((w) => (<div className="row" key={w.id} style={{ padding: '6px 0', borderTop: '1px solid var(--line)' }}>
         <span>{w.username}: {inr(w.amount_paise)} to {w.upi}</span>
         <span><button className="btn sm" onClick={act(`/admin/withdrawals/${w.id}/paid`)}>Mark paid</button> <button className="btn ghost sm" onClick={act(`/admin/withdrawals/${w.id}/reject`)}>Reject and refund</button></span></div>))}</div>
   </>);
+}
+
+function PendingCampaign({ c, say, reload }) {
+  const [p, setP] = useState({ payout: '', share_pct: '50', max_completions: '', min_seconds: '15' });
+  const set = (k) => (e) => setP({ ...p, [k]: e.target.value });
+  const payout = Number(p.payout) || 0;
+  const auto = payout > 0 ? Math.floor(c.budget_paise / 100 / payout) : 0;
+  const max = Number(p.max_completions) || auto;
+  const userGets = (payout * Number(p.share_pct)) / 100;
+  const need = payout * max;
+  const act = (action, body) => async () => {
+    try { await api(`/admin/campaigns/${c.id}/${action}`, { method: 'POST', body }); reload(); }
+    catch (e) { say(e.message, true); }
+  };
+  return (
+    <div style={{ padding: '10px 0', borderTop: '1px solid var(--line)' }}>
+      <div><span className="pill">{c.type}</span> <b>{c.title}</b></div>
+      <div className="mute">{c.description} {c.link} {c.questions.length ? 'Questions: ' + c.questions.join(' | ') : ''}</div>
+      <div className="mute">{c.business_name} · {c.contact_name} · {c.phone} · {c.email}</div>
+      <div className="mute">Budget {inr(c.budget_paise)} · their funds {inr(c.shop_balance_paise)}</div>
+      <div className="two" style={{ marginTop: 8 }}>
+        <div><label htmlFor={'pp' + c.id}>Shop pays per completion (₹)</label><input id={'pp' + c.id} type="number" min="1" value={p.payout} onChange={set('payout')} /></div>
+        <div><label htmlFor={'ps' + c.id}>User share (%)</label><input id={'ps' + c.id} type="number" min="10" max="90" value={p.share_pct} onChange={set('share_pct')} /></div>
+        <div><label htmlFor={'pm' + c.id}>Max completions</label><input id={'pm' + c.id} type="number" min="1" value={p.max_completions} onChange={set('max_completions')} placeholder={auto ? 'auto: ' + auto : ''} /></div>
+        <div><label htmlFor={'pt' + c.id}>Minimum seconds</label><input id={'pt' + c.id} type="number" min="5" max="300" value={p.min_seconds} onChange={set('min_seconds')} /></div>
+      </div>
+      {payout > 0 && <p className="mute">User earns ₹{userGets.toFixed(2)}, you keep ₹{(payout - userGets).toFixed(2)} each. Total the shop pays: ₹{need.toFixed(2)}.</p>}
+      <div className="row"><button className="btn sm" onClick={act('approve', p)}>Approve</button> <button className="btn ghost sm" onClick={act('reject')}>Reject</button></div>
+    </div>
+  );
+}
+
+// Spreadsheet programs run text that starts with = + - or @ as a formula, so defuse those cells.
+const csvCell = (v) => {
+  let t = String(v ?? '');
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+  return '"' + t.replace(/"/g, '""') + '"';
+};
+
+function SurveyResults({ id, say }) {
+  const [r, setR] = useState(null);
+  useEffect(() => { api(`/shop/campaigns/${id}/results`).then(setR).catch((e) => say(e.message, true)); }, [id]);
+  if (!r) return <p className="mute">Loading answers...</p>;
+  const download = () => {
+    const rows = [['Response', 'Date', ...r.questions], ...r.responses.map((x, i) => [r.responses.length - i, new Date(x.created_at).toLocaleString(), ...x.answers])];
+    const blob = new Blob(['\ufeff' + rows.map((row) => row.map(csvCell).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = r.title.replace(/[^a-z0-9]+/gi, '-') + '-answers.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+  return (
+    <div style={{ marginTop: 12, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+      <div className="row"><b>{r.responses.length} {r.responses.length === 1 ? 'response' : 'responses'}</b>
+        <button className="btn sm" onClick={download}>Download CSV</button></div>
+      <p className="mute">Answers are anonymous. We never share who answered.</p>
+      {r.questions.map((q, qi) => (
+        <div key={qi} style={{ marginTop: 10 }}>
+          <b>{qi + 1}. {q}</b>
+          <ul style={{ margin: '4px 0 0', paddingLeft: 20 }}>
+            {r.responses.map((x, i) => <li key={i}>{x.answers[qi]}</li>)}
+          </ul>
+        </div>))}
+    </div>
+  );
 }
